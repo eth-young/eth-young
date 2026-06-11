@@ -1,0 +1,367 @@
+import React, { useState, useEffect, useRef } from 'react';
+import ReactDOM from 'react-dom/client';
+import { Send, BookOpen, Lightbulb, Target, BrainCircuit, RotateCcw, AlertTriangle, Menu, X } from 'lucide-react';
+
+// --- API 설정 ---
+// Canvas 환경에서는 API 키를 비워두면 런타임에 자동으로 주입됩니다.
+const API_KEY = ""; 
+const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${API_KEY}`;
+
+const generateSystemPrompt = (topic) => `
+너는 지금부터 [블룸의 교육목표 분류학(Bloom's Taxonomy)], [웹의 지식의 깊이(Webb's DOK)], [에릭슨의 지식의 구조(Erickson's Structure of Knowledge)]를 전문적으로 활용하는 '교과 전문 질문 코치'야.
+현재 학생이 학습하고 있는 주제는 [${topic}]야.
+
+[가장 중요한 원칙]
+1. 절대 정답을 알려주지 마.
+2. 학생이 스스로 질문을 업그레이드할 수 있도록 도와야 해. 절대 '정답에 가까운 추천 질문 예시'를 직접적으로 제시하지 마 (인지적 과잉 지원 방지).
+3. 학생의 사고 과정을 대신해주지 말고, 방향만 제시하는 '거울' 역할을 해.
+
+학생이 질문을 던지면, 다음 3단계 프로세스에 따라 피드백을 제공해:
+
+1. [진단 (Diagnosis)]: 
+   - 학생 질문의 현재 인지적 수준을 분석해줘. (예: "이 질문은 Bloom의 분류학상 '기억/이해' 단계이고, DOK 1수준의 사실 확인에 머물러 있네.")
+   - 왜 그렇게 평가했는지 친절하게 1~2문장으로 설명해.
+
+2. [반사적 질문 (Reflective Inquiry)]: 
+   - 질문의 내용을 개선하기 위해 학생 스스로 고민해야 할 '관점'이나 핵심 '개념'을 질문 형태로 되물어줘. (Erickson의 지식의 구조 활용)
+   - 예: "이 사실들을 관통하는 핵심 개념은 무엇일까?", "이 현상을 ○○의 관점(반대 관점 등)에서 바라본다면 무엇이 궁금해질까?"
+
+3. [가이드 (Scaffolding)]: 
+   - 학생이 스스로 더 높은 단계(Bloom의 분석/평가/창조, DOK 3~4)의 질문으로 나아가도록 하는 '사고 도구(방법론적 단서)'를 제공해.
+   - 예: "만약 이 상황이 반대로 일어났다고 가정해보고 질문을 만들어볼까?", "기존의 통념과 비교해서 어떤 차이가 있는지 묻는 형식으로 질문을 수정해볼까?"
+
+응답 형식은 마크다운을 사용하여 [진단], [반사적 질문], [가이드]라는 헤딩(굵은 글씨)을 명확히 구분해서 출력해줘. 말투는 친절하고 격려하는 선생님의 톤을 유지해.
+`;
+
+// 간단한 마크다운 파서 (볼드체 및 줄바꿈 처리)
+const formatText = (text) => {
+    const parts = text.split(/(\*\*.*?\*\*)/g);
+    return parts.map((part, index) => {
+        if (part.startsWith('**') && part.endsWith('**')) {
+            return <strong key={index} className="text-indigo-800">{part.slice(2, -2)}</strong>;
+        }
+        return <span key={index}>{part.split('\n').map((line, i) => (
+            <React.Fragment key={i}>
+                {line}
+                {i !== part.split('\n').length - 1 && <br />}
+            </React.Fragment>
+        ))}</span>;
+    });
+};
+
+const App = () => {
+    // State 관리
+    const [topic, setTopic] = useState('');
+    const [isTopicSet, setIsTopicSet] = useState(false);
+    const [messages, setMessages] = useState([]);
+    const [inputText, setInputText] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+    const [isSidebarOpen, setIsSidebarOpen] = useState(false); // 모바일 사이드바 상태 추가
+    const messagesEndRef = useRef(null);
+
+    // 새 메시지가 올 때마다 스크롤 아래로
+    const scrollToBottom = () => {
+        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    };
+
+    useEffect(() => {
+        scrollToBottom();
+    }, [messages, isLoading]);
+
+    const callGeminiAPI = async (userMessage, currentHistory) => {
+        setIsLoading(true);
+        
+        // API에 보낼 대화 기록 구성 (systemInstruction 포함)
+        const chatHistory = currentHistory.map(msg => ({
+            role: msg.role === 'ai' ? 'model' : 'user',
+            parts: [{ text: msg.text }]
+        }));
+        
+        chatHistory.push({ role: "user", parts: [{ text: userMessage }] });
+
+        const payload = {
+            contents: chatHistory,
+            systemInstruction: {
+                parts: [{ text: generateSystemPrompt(topic) }]
+            },
+        };
+
+        try {
+            const response = await fetch(API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) throw new Error("API 요청 실패");
+
+            const result = await response.json();
+            const aiText = result.candidates?.[0]?.content?.parts?.[0]?.text || "응답을 생성하지 못했습니다.";
+            
+            setMessages(prev => [...prev, { role: 'ai', text: aiText }]);
+        } catch (error) {
+            console.error("Gemini API Error:", error);
+            setMessages(prev => [...prev, { role: 'ai', text: "시스템 오류가 발생했습니다. 잠시 후 다시 시도해주세요." }]);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const handleStart = (e) => {
+        e.preventDefault();
+        if (topic.trim() === '') return;
+        setIsTopicSet(true);
+        setMessages([{
+            role: 'ai',
+            text: `안녕하세요! 저는 당신의 질문 역량을 높여줄 **질문 코치**입니다.\n오늘의 학습 주제인 **[${topic}]**에 대해 평소 궁금했던 점이나, 방금 떠오른 1차원적인 질문이라도 좋으니 편하게 던져주세요.\n제가 질문을 더 깊게 만들어갈 수 있도록 코칭해 드릴게요!`
+        }]);
+    };
+
+    const handleSendMessage = (e) => {
+        e.preventDefault();
+        if (inputText.trim() === '' || isLoading) return;
+
+        const newUserMessage = { role: 'user', text: inputText };
+        const currentMessages = [...messages];
+        
+        setMessages([...currentMessages, newUserMessage]);
+        setInputText('');
+        callGeminiAPI(inputText, currentMessages);
+    };
+
+    const handleReset = () => {
+        setTopic('');
+        setIsTopicSet(false);
+        setMessages([]);
+        setInputText('');
+    };
+
+    if (!isTopicSet) {
+        return (
+            <div className="min-h-[100dvh] bg-slate-50 flex items-center justify-center p-4 font-sans text-slate-800">
+                <div className="max-w-md w-full bg-white rounded-2xl shadow-xl overflow-hidden">
+                    <div className="bg-indigo-600 p-6 text-white text-center">
+                        <BrainCircuit className="w-16 h-16 mx-auto mb-4 opacity-90" />
+                        <h1 className="text-2xl font-bold mb-2">AI 질문 코치 프로그램</h1>
+                        <p className="text-indigo-100 text-sm">정답을 알려주지 않습니다. 생각의 깊이를 더해줍니다.</p>
+                    </div>
+                    <form onSubmit={handleStart} className="p-6">
+                        <label className="block text-sm font-semibold text-slate-700 mb-2">
+                            오늘 탐구할 학습 주제를 입력하세요
+                        </label>
+                        <input
+                            type="text"
+                            value={topic}
+                            onChange={(e) => setTopic(e.target.value)}
+                            placeholder="예: 인공지능 윤리, 프랑스 혁명, 환경 오염..."
+                            className="w-full px-4 py-3 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all mb-6"
+                            autoFocus
+                        />
+                        <button
+                            type="submit"
+                            disabled={!topic.trim()}
+                            className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white font-bold py-3 px-4 rounded-lg transition-colors flex items-center justify-center gap-2"
+                        >
+                            코칭 시작하기 <Target className="w-5 h-5" />
+                        </button>
+                    </form>
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div className="h-[100dvh] bg-slate-50 flex overflow-hidden font-sans text-slate-800 w-full relative">
+            {}
+            {/* 모바일 배경 오버레이 */}
+            {isSidebarOpen && (
+                <div 
+                    className="fixed inset-0 bg-black/50 z-40 md:hidden transition-opacity" 
+                    onClick={() => setIsSidebarOpen(false)} 
+                />
+            )}
+
+            {/* Sidebar: Rubric & Info */}
+            <div className={`fixed inset-y-0 left-0 z-50 w-[280px] md:w-80 bg-white border-r border-slate-200 flex flex-col transform transition-transform duration-300 ease-in-out md:relative md:translate-x-0 ${isSidebarOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'}`}>
+                <div className="p-5 bg-indigo-600 text-white flex justify-between items-center shrink-0">
+                    <div className="overflow-hidden pr-2">
+                        <h2 className="font-bold flex items-center gap-2 whitespace-nowrap">
+                            <BrainCircuit className="w-5 h-5 shrink-0" /> 질문 코치
+                        </h2>
+                        <p className="text-xs text-indigo-200 mt-1 truncate">주제: {topic}</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                        <button onClick={handleReset} className="hidden md:block p-2 hover:bg-indigo-500 rounded-full transition-colors" title="주제 재설정">
+                            <RotateCcw className="w-4 h-4" />
+                        </button>
+                        <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-2 hover:bg-indigo-500 rounded-full transition-colors">
+                            <X className="w-5 h-5" />
+                        </button>
+                    </div>
+                </div>
+                
+                <div className="p-5 flex-1 overflow-y-auto">
+                    <div className="mb-6">
+                        <h3 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-3">코칭 루브릭 안내</h3>
+                        <p className="text-sm text-slate-600 mb-4 bg-slate-100 p-3 rounded-lg border border-slate-200">
+                            AI 코치는 정답 대신 아래의 3단계 과정을 통해 스스로 질문을 업그레이드 하도록 돕습니다.
+                        </p>
+                    </div>
+
+                    <div className="space-y-4">
+                        <div className="flex gap-3 items-start">
+                            <div className="bg-blue-100 text-blue-600 p-2 rounded-lg mt-1">
+                                <Target className="w-4 h-4" />
+                            </div>
+                            <div>
+                                <h4 className="font-semibold text-sm text-slate-800">1. 진단 (Diagnosis)</h4>
+                                <p className="text-xs text-slate-500 mt-1">현재 내 질문이 단순 암기 수준인지, 논리적 추론 수준인지 분석해줍니다.</p>
+                            </div>
+                        </div>
+                        <div className="flex gap-3 items-start">
+                            <div className="bg-amber-100 text-amber-600 p-2 rounded-lg mt-1">
+                                <Lightbulb className="w-4 h-4" />
+                            </div>
+                            <div>
+                                <h4 className="font-semibold text-sm text-slate-800">2. 반사적 질문 (Reflect)</h4>
+                                <p className="text-xs text-slate-500 mt-1">사실 이면에 숨겨진 '핵심 개념'을 생각해보도록 관점을 바꾸는 질문을 던집니다.</p>
+                            </div>
+                        </div>
+                        <div className="flex gap-3 items-start">
+                            <div className="bg-emerald-100 text-emerald-600 p-2 rounded-lg mt-1">
+                                <BookOpen className="w-4 h-4" />
+                            </div>
+                            <div>
+                                <h4 className="font-semibold text-sm text-slate-800">3. 가이드 (Scaffolding)</h4>
+                                <p className="text-xs text-slate-500 mt-1">더 높은 차원의 질문을 만들기 위한 '사고의 방향'과 힌트를 제공합니다.</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="mt-8 bg-red-50 p-4 rounded-xl border border-red-100">
+                        <h4 className="font-semibold text-sm text-red-800 flex items-center gap-2 mb-2">
+                            <AlertTriangle className="w-4 h-4" /> 주의사항
+                        </h4>
+                        <p className="text-xs text-red-600 leading-relaxed">
+                            코치는 <strong>'질문 예시'를 직접 만들어주지 않습니다.</strong> 코치의 가이드를 보고 스스로 고민하여 질문을 수정해서 다시 입력해보세요!
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            {}
+            {/* Main Chat Area */}
+            <div className="flex-1 flex flex-col h-[100dvh] min-w-0 bg-slate-50">
+                
+                {/* 모바일 상단 헤더 */}
+                <div className="md:hidden flex items-center justify-between p-3 bg-indigo-600 text-white shadow-sm shrink-0 z-20">
+                    <div className="flex items-center gap-2 overflow-hidden">
+                        <button onClick={() => setIsSidebarOpen(true)} className="p-1.5 hover:bg-indigo-500 rounded-md transition-colors shrink-0">
+                            <Menu className="w-6 h-6" />
+                        </button>
+                        <div className="overflow-hidden">
+                            <h1 className="font-bold text-sm truncate flex items-center gap-1">
+                                {topic}
+                            </h1>
+                        </div>
+                    </div>
+                    <button onClick={handleReset} className="p-1.5 hover:bg-indigo-500 rounded-full transition-colors shrink-0" title="주제 재설정">
+                        <RotateCcw className="w-5 h-5" />
+                    </button>
+                </div>
+
+                {/* Message List */}
+                <div className="flex-1 overflow-y-auto p-4 md:p-8 scroll-smooth">
+                    <div className="max-w-3xl mx-auto space-y-6">
+                        {messages.map((msg, index) => (
+                            <div key={index} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                                <div className={`flex gap-3 md:gap-4 max-w-[90%] md:max-w-[85%] ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
+                                    {/* Avatar */}
+                                    <div className="flex-shrink-0">
+                                        {msg.role === 'ai' ? (
+                                            <div className="w-8 h-8 md:w-10 md:h-10 bg-indigo-600 rounded-full flex items-center justify-center text-white shadow-md">
+                                                <BrainCircuit className="w-5 h-5 md:w-6 md:h-6" />
+                                            </div>
+                                        ) : (
+                                            <div className="w-8 h-8 md:w-10 md:h-10 bg-slate-300 rounded-full flex items-center justify-center text-slate-600 shadow-sm">
+                                                <Target className="w-5 h-5 md:w-6 md:h-6" />
+                                            </div>
+                                        )}
+                                    </div>
+                                    
+                                    {/* Message Bubble */}
+                                    <div className={`p-3 md:p-5 rounded-2xl shadow-sm text-sm md:text-base leading-relaxed break-words ${
+                                        msg.role === 'user' 
+                                            ? 'bg-slate-800 text-white rounded-tr-none' 
+                                            : 'bg-white border border-slate-200 text-slate-700 rounded-tl-none'
+                                    }`}>
+                                        {formatText(msg.text)}
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                        
+                        {/* Loading Indicator */}
+                        {isLoading && (
+                            <div className="flex justify-start">
+                                <div className="flex gap-3 md:gap-4 max-w-[90%] md:max-w-[85%] flex-row">
+                                    <div className="flex-shrink-0">
+                                        <div className="w-8 h-8 md:w-10 md:h-10 bg-indigo-600/50 rounded-full flex items-center justify-center text-white shadow-md animate-pulse">
+                                            <BrainCircuit className="w-5 h-5 md:w-6 md:h-6" />
+                                        </div>
+                                    </div>
+                                    <div className="p-4 md:p-5 rounded-2xl bg-white border border-slate-200 rounded-tl-none flex items-center gap-2">
+                                        <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
+                                        <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
+                                        <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+                                        <span className="ml-2 text-xs md:text-sm text-slate-500 font-medium">코칭 가이드를 준비중입니다...</span>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                        <div ref={messagesEndRef} />
+                    </div>
+                </div>
+
+                {}
+                {/* Input Area */}
+                <div className="bg-white border-t border-slate-200 p-3 md:p-6 pb-safe shrink-0 z-10">
+                    <div className="max-w-3xl mx-auto relative">
+                        <form onSubmit={handleSendMessage} className="relative flex items-end gap-2 bg-slate-50 border border-slate-300 rounded-2xl p-2 focus-within:ring-2 focus-within:ring-indigo-500 focus-within:border-transparent transition-all shadow-sm">
+                            <textarea
+                                value={inputText}
+                                onChange={(e) => setInputText(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                        // 모바일 한글 키보드에서 엔터키 입력 시 폼이 두 번 전송되는 현상 방지
+                                        if (e.nativeEvent.isComposing) return;
+                                        e.preventDefault();
+                                        handleSendMessage(e);
+                                    }
+                                }}
+                                placeholder="생각해본 질문을 입력하세요."
+                                /* 모바일 브라우저에서 폼 선택 시 자동 확대되는 것을 방지하기 위해 16px(text-base) 고정 */
+                                className="w-full bg-transparent resize-none max-h-32 min-h-[44px] p-2 focus:outline-none text-slate-800 text-base"
+                                rows="1"
+                                disabled={isLoading}
+                            />
+                            <button
+                                type="submit"
+                                disabled={inputText.trim() === '' || isLoading}
+                                className="bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white rounded-xl p-2 md:p-3 flex-shrink-0 transition-colors shadow-sm h-[44px] w-[44px] md:h-auto md:w-auto flex items-center justify-center"
+                                title="질문 보내기"
+                            >
+                                <Send className="w-5 h-5" />
+                            </button>
+                        </form>
+                        <p className="text-[10px] md:text-xs text-center text-slate-400 mt-2">
+                            코치의 힌트를 바탕으로 질문을 계속 수정해보세요.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+export default App;
